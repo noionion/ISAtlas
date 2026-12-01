@@ -99,6 +99,7 @@ object LocalPackages {
             at(path) { json.decodeFromJsonElement<RegisterDefinition>(obj) }.also { validateRegister(it, manifest, path, compilerTokens) }
         }
         check(csr.map { it.id }.distinct().size == csr.size, "csr", "重复 CSR 标识")
+        check(csr.all { it.locator is RegisterLocator.Csr }, "csr", "本地包暂不支持 MMIO 寄存器")
         check(csr.map { (it.locator as RegisterLocator.Csr).address }.distinct().size == csr.size, "csr", "包内 CSR 地址重复；不同布局请使用 view")
         val instructions = manifest.instructions.map { path ->
             check(path.startsWith("inst/"), path, "指令文件应位于 inst/")
@@ -133,7 +134,7 @@ object LocalPackages {
         check(m.schemaVersion == 1 && m.architecture == "riscv", p, "仅支持 schemaVersion=1、architecture=riscv")
         check(m.minAppVersionCode in 1..app, p, "需要更新版本的 ISAtlas")
         check(m.id.matches(Regex("[a-z0-9][a-z0-9.-]{2,79}")) && token.matches(m.namespace), p, "包 ID 或命名空间格式错误")
-        check(m.namespace !in reserved && m.namespace !in setOf("manual", "standard", "andes", "aia", "debug", "spmp", "p", "ime", "ame", "catalog"), p, "命名空间与内置来源冲突")
+        check(m.namespace !in reserved && m.namespace !in setOf("manual", "standard", "andes", "aia", "debug", "spmp", "p", "ime", "ame", "iommu", "catalog"), p, "命名空间与内置来源冲突")
         check(listOf(m.name, m.publisher, m.version, m.license).all { it.isNotBlank() && it.length <= 160 }, p, "名称、发布者、版本和许可必填且不超过 160 字符")
         check(m.description.length <= 4096 && m.licenseText.length <= 32768, p, "描述或许可正文过长")
         val paths = m.csr + m.instructions
@@ -248,7 +249,7 @@ object LocalPackages {
     }
 
     fun conflicts(data: LocalPackageData, current: LocalCatalogs): PackageConflict {
-        val addresses=current.csr.registers.map { (it.locator as RegisterLocator.Csr).address }.toSet()
+        val addresses=current.csr.registers.mapNotNull { (it.locator as? RegisterLocator.Csr)?.address }.toSet()
         val csr=data.registers.count { (it.locator as RegisterLocator.Csr).address in addresses }
         val existing=current.instructions.instructions.flatMap { it.encodings }.groupBy { it.length }.mapValues { it.value.toMutableList() }.toMutableMap()
         var count=0

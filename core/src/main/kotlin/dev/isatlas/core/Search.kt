@@ -26,13 +26,13 @@ object Search {
             val filter = CatalogFilter(xlen, privilege, namespace, extensionTags)
             pack.registers.filter {
                 val sourceFilter = if (namespace != null && it.sources.any { source -> source.namespace == namespace }) filter.copy(namespace = null) else filter
-                sourceFilter.accepts(it.xlens, it.privilege, it.namespace.ifBlank { pack.namespace }, IsaExtensionTags.associated(it))
+                sourceFilter.accepts(if (it.locator is RegisterLocator.Mmio) listOf(32, 64) else it.xlens, it.privilege, it.namespace.ifBlank { pack.namespace }, IsaExtensionTags.associated(it))
             }.forEach { reg ->
                 val name = reg.name.lowercase(Locale.ROOT)
                 val namespaced = "${reg.namespace.ifBlank { pack.namespace }}.$name".lowercase(Locale.ROOT)
                 val identifiers = "$name $namespaced"
                 val regText = "$identifiers ${reg.title} ${reg.summary} ${reg.summaryEn} ${reg.condition} ${reg.extensions.joinToString(" ")}".lowercase(Locale.ROOT)
-                val addressMatch = (reg.locator as RegisterLocator.Csr).address == address
+                val addressMatch = reg.locator.numericAddress == address
                 val nameMatch = !numeric && tokens.all { token -> token in name || ('.' in token && token in namespaced) }
                 if (query.isEmpty() || addressMatch || nameMatch) {
                     add(SearchHit(reg, score = when {
@@ -46,7 +46,7 @@ object Search {
                 }
                 // A parent-only query must not enumerate all of its child fields.
                 if (query.isNotEmpty() && !numeric && query != name && query != namespaced) {
-                    reg.fields.filter { it.layout(xlen) != null && (extensionTags.isEmpty() ||
+                    reg.fields.filter { it.layout(reg.layoutWidth(xlen)) != null && (extensionTags.isEmpty() ||
                         (IsaExtensionTags.registerTags(reg) + IsaExtensionTags.fieldTags(it)).any { tag -> tag in extensionTags }) }.forEach { field ->
                         val fieldName = field.name.lowercase(Locale.ROOT)
                         val names = listOf(fieldName) + field.aliases.map { it.lowercase(Locale.ROOT) }
@@ -71,7 +71,7 @@ object Search {
             }
         }.sortedWith(compareBy<SearchHit> { it.category.ordinal }
             .thenBy { privilegeRank(it.register.privilege) }
-            .thenBy { (it.register.locator as RegisterLocator.Csr).address }
+            .thenBy { it.register.locator.numericAddress }
             .thenByDescending { it.score }
             .thenBy { it.register.name }
             .thenBy { it.register.namespace }

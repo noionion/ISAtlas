@@ -69,6 +69,17 @@ object DatabaseUpdates {
                 LocalPackages.sha256(data) == item.getValue("sha256").jsonPrimitive.content) { "数据库内容校验失败" }
         }
         val packages = OfficialPackages(files.getValue("riscv/riscv-packages.json").toString(Charsets.UTF_8)) { files.getValue("riscv/$it") }
+        val supplemental = manifest["supplementalPackages"]?.jsonArray.orEmpty().map { it.jsonObject }
+        require(supplemental.map { it.getValue("id").jsonPrimitive.content }.distinct().size == supplemental.size)
+        supplemental.forEach { item ->
+            if (item.getValue("id").jsonPrimitive.content == "iommu") {
+                require(item.getValue("file").jsonPrimitive.content == "riscv/supplemental/iommu.zip")
+                require(item.getValue("requiredFeatures").jsonArray.map { it.jsonPrimitive.content }.toSet() == setOf("mmio-registers-v1"))
+                packages.attachIommu(files.getValue("riscv/supplemental/iommu.zip"), item.getValue("sha256").jsonPrimitive.content)
+                val info = packages.packages.single { it.id == "iommu" }
+                require(info.version == item.getValue("version").jsonPrimitive.content && info.csrCount == item.getValue("registers").jsonPrimitive.int)
+            }
+        }
         val compiler = CompilerIsaOptions.decode(files.getValue("riscv/march-extensions.json").toString(Charsets.UTF_8))
         val optional = packages.packages.filterNot { it.required }.map { it.id }
         // Decode all combinations before committing a candidate. Unsupported data leaves the old version active.

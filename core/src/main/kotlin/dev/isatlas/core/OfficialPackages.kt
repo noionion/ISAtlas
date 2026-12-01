@@ -9,12 +9,28 @@ import kotlinx.serialization.json.*
     val id: String, val name: String, val version: String, val source: SourceAttribution,
     val license: String, val required: Boolean, val csrCount: Int, val supplementCount: Int,
     val file: String, val sha256: String,
+    val registerKind: String = "CSR",
 )
 @Serializable private data class OfficialPackageIndex(val schemaVersion: Int, val packages: List<OfficialPackageInfo>)
 
 /** Reads trusted official archives; local ZIP imports use a separate validator. */
 class OfficialPackages(index: String, read: (String) -> ByteArray) {
-    val packages: List<OfficialPackageInfo>
+    var packages: List<OfficialPackageInfo>
+        private set
+    private var iommu: List<RegisterDefinition> = emptyList()
+    private val objects = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
+    private val decodedRegisters = java.util.concurrent.ConcurrentHashMap<JsonElement, RegisterDefinition>()
+    private fun objectFile(namespace: String, path: String): JsonObject = objects.getOrPut("$namespace/$path") {
+        Json.parseToJsonElement(archives.getValue(namespace).getValue(path)).jsonObject
+    }
+
+    internal fun attachIommu(bytes: ByteArray, sha256: String): OfficialPackages {
+        require(packages.none { it.id == "iommu" })
+        val decoded = IommuPackage.decode(bytes, sha256)
+        iommu = decoded.second
+        packages = packages + decoded.first
+        return this
+    }
     private val archives: Map<String, Map<String, String>>
     private val instructions by lazy {
         val manual = archives.getValue("manual")
@@ -68,22 +84,26 @@ class OfficialPackages(index: String, read: (String) -> ByteArray) {
         require(enabled.all { id -> packages.any { it.id == id } })
         val registers = linkedMapOf<String, JsonElement>()
         var metadata: JsonObject? = null
-        packages.filter { it.required || it.id in enabled }.forEach { info ->
+        packages.filter { (it.required || it.id in enabled) && it.id != "iommu" }.forEach { info ->
             val files = archives.getValue(info.id)
-            val manifest = Json.parseToJsonElement(files.getValue("manifest.json")).jsonObject
+            val manifest = objectFile(info.id, "manifest.json")
             if (info.required) metadata = manifest.getValue("catalog").jsonObject
             manifest.getValue("csr").jsonArray.forEach { path ->
-                val reg = Json.parseToJsonElement(files.getValue(path.jsonPrimitive.content)).jsonObject
+                val reg = objectFile(info.id, path.jsonPrimitive.content)
                 val id = reg.getValue("id").jsonPrimitive.content
                 require(registers.put(id, reg) == null) { "内置 CSR 重复：$id" }
             }
             manifest.getValue("overlays").jsonArray.forEach { path ->
-                val overlay = Json.parseToJsonElement(files.getValue(path.jsonPrimitive.content)).jsonObject
+                val overlay = objectFile(info.id, path.jsonPrimitive.content)
                 val id = overlay.getValue("id").jsonPrimitive.content
                 registers[id] = patch(registers.getValue(id), overlay.getValue("patch").jsonObject)
             }
         }
-        val pack = Catalog.decode(JsonObject(metadata!! + ("registers" to JsonArray(registers.values.toList()))).toString())
+        val header = Json.decodeFromJsonElement<DataPack>(JsonObject(metadata!! + ("registers" to JsonArray(emptyList()))))
+        val base = header.copy(registers = registers.values.map { record ->
+            decodedRegisters.getOrPut(record) { Json.decodeFromJsonElement<RegisterDefinition>(record) }
+        })
+        val pack = base.copy(registers = base.registers + if ("iommu" in enabled) iommu else emptyList()).also(Catalog::validate)
         val usePacked = "p" in enabled
         val addons = addonInstructions.filterKeys { it in enabled }.values.map { it.value }
         val catalog = instructions.copy(instructions = instructions.instructions + addons.flatMap { it.instructions },
@@ -104,7 +124,9 @@ class OfficialPackages(index: String, read: (String) -> ByteArray) {
             require(dependencies.values.flatten().all { it in tokens || it in compiler.tokens })
             options = options.copy(tokens = (options.tokens + tokens).distinct(), dependencies = options.dependencies + dependencies)
         }
-        return LocalCatalogs(pack.copy(coverage = "${pack.registers.size} 个 CSR · ${pack.registers.sumOf { it.fields.size }} 个字段"), catalog, options)
+        val mmioCount = pack.registers.count { it.locator is RegisterLocator.Mmio }
+        val coverage = "${pack.registers.size - mmioCount} 个 CSR" + (if (mmioCount > 0) " · $mmioCount 个 MMIO" else "") + " · ${pack.registers.sumOf { it.fields.size }} 个字段"
+        return LocalCatalogs(pack.copy(coverage = coverage), catalog, options)
     }
 
     private fun key(value: JsonElement, kind: String): String {

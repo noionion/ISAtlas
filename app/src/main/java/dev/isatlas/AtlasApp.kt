@@ -274,44 +274,46 @@ private fun ResultCard(hit: SearchHit, pack: DataPack, onOpen: (SearchHit) -> Un
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(reg.locator.label, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                Text("${reg.privilege} · ${if (hit.field == null) "CSR" else "FIELD"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${reg.privilege} · ${if (hit.field == null) if (reg.locator is RegisterLocator.Mmio) "寄存器" else "CSR" else "FIELD"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (reg.coverage == "address-only") Text("仅地址", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                 Spacer(Modifier.weight(1f))
             }
             Text(reg.name + (hit.field?.let { ".${it.name}" } ?: ""), fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(hit.field?.summary ?: reg.summary, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            Text("${reg.namespace.ifBlank { pack.namespace }} · ${reg.sourceRevision.take(8).ifBlank { pack.source.revision }} · ${reg.xlens.joinToString(" / ") { "RV$it" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${reg.namespace.ifBlank { pack.namespace }} · ${reg.sourceRevision.take(8).ifBlank { pack.source.revision }} · ${if (reg.locator is RegisterLocator.Mmio) "${reg.layoutWidth(64)} 位 · 小端" else reg.xlens.joinToString(" / ") { "RV$it" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
 private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthChange: (Int) -> Unit) {
+    val width = reg.layoutWidth(state.xlen)
+    val mmio = reg.locator is RegisterLocator.Mmio
     val localPackage = state.localPackages.firstOrNull { it.active && it.data?.manifest?.namespace == reg.namespace }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val views = reg.fields.filter { it.layout(state.xlen) != null }.map { it.view }.distinct().ifEmpty { listOf("") }
+    val views = reg.fields.filter { it.layout(width) != null }.map { it.view }.distinct().ifEmpty { listOf("") }
     var selectedView by rememberSaveable(reg.id, state.selectedField) {
         mutableStateOf(reg.fields.firstOrNull { it.name == state.selectedField }?.view ?: "")
     }
     val view = selectedView.takeIf { it in views } ?: views.first()
-    val fields = reg.fields.filter { it.view == view && it.layout(state.xlen) != null }.sortedByDescending { it.layout(state.xlen)!!.msb }
+    val fields = reg.fields.filter { it.view == view && it.layout(width) != null }.sortedByDescending { it.layout(width)!!.msb }
     val regions = reg.regions.filter { it.view == view }
-    val available = state.xlen in reg.xlens
+    val available = width in reg.xlens
     var selectedField by rememberSaveable(reg.id, state.selectedField) { mutableStateOf(state.selectedField) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
     var sourceError by remember { mutableStateOf(false) }
     var lastTarget by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(state.selectedField, state.xlen) {
-        val target = "${state.selectedField}:${state.xlen}"
+    LaunchedEffect(state.selectedField, width) {
+        val target = "${state.selectedField}:${width}"
         if (lastTarget == target) return@LaunchedEffect
         lastTarget = target
         val index = fields.indexOfFirst { it.name == state.selectedField }
         if (available && index >= 0) list.scrollToItem(index + 2)
     }
-    val access = reg.privilege + reg.access
+    val access = if (mmio) "MMIO · $width 位" else reg.privilege + reg.access
     val description = reg.summary.ifBlank { reg.title }.removeSuffix("。")
     LazyColumn(state = list, modifier = Modifier.testTag("register-detail-list"), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -323,7 +325,7 @@ private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthCh
                 }
                 if (landscape) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("位布局", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    WidthPicker(state.xlen, onWidthChange)
+                    if (mmio) Text("$width 位 · 小端", style = MaterialTheme.typography.labelMedium) else WidthPicker(width, onWidthChange)
                 }
             }
         }
@@ -331,7 +333,7 @@ private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthCh
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!landscape) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("位布局", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    WidthPicker(state.xlen, onWidthChange)
+                    if (mmio) Text("$width 位 · 小端", style = MaterialTheme.typography.labelMedium) else WidthPicker(width, onWidthChange)
                 }
                 if (available && reg.coverage == "address-only") {
                     Text("仅收录地址，字段布局待补充。", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary)
@@ -342,21 +344,21 @@ private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthCh
                                 label = { Text(option.ifEmpty { "通用格式" }) }, modifier = Modifier.testTag("csr-view-${option.ifEmpty { "generic" }}"))
                         }
                     }
-                    RegisterDiagram(fields, state.xlen, selectedField, regions) { selectedField = it }
+                    RegisterDiagram(fields, width, selectedField, regions) { selectedField = it }
                     fields.firstOrNull { it.name == selectedField }?.let { field ->
                         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(10.dp)) {
                             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("${field.name} ${field.layout(state.xlen)!!.label} · ${field.access}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text("${field.name} ${field.layout(width)!!.label} · ${field.access}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                                 Text(field.summary, style = MaterialTheme.typography.bodySmall)
                                 TextButton(onClick = { scope.launch { list.animateScrollToItem(fields.indexOf(field) + 2) } }) { Text("查看字段说明") }
                             }
                         }
                     }
 
-                    regions.filter { it.layout(state.xlen) != null }.distinctBy { it.label to it.access }.forEach { region ->
+                    regions.filter { it.layout(width) != null }.distinctBy { it.label to it.access }.forEach { region ->
                         Text("${region.label} · ${region.access}：${region.summary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                } else Text("此 CSR 不适用于 RV${state.xlen}，请选择 ${reg.xlens.joinToString { "RV$it" }}。", color = MaterialTheme.colorScheme.error)
+                } else Text("此 CSR 不适用于 RV${width}，请选择 ${reg.xlens.joinToString { "RV$it" }}。", color = MaterialTheme.colorScheme.error)
             }
         }
         if (available) items(fields, key = { it.name }) { field ->
@@ -369,7 +371,7 @@ private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthCh
             ) {
                 SelectionContainer {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${field.name}  ${field.layout(state.xlen)!!.label}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text("${field.name}  ${field.layout(width)!!.label}", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         Text(field.summary)
                         Text(field.access, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         if (field.condition.isNotBlank()) Text("条件：${field.condition}", style = MaterialTheme.typography.bodySmall)
@@ -378,7 +380,7 @@ private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthCh
                             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起访问规则" else "访问规则（依配置）") }
                             if (expanded) Text(field.typeRule, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                         }
-                        (field.valuesByXlen[state.xlen] ?: field.values).forEach { (value, description) -> Text("$value  →  $description", style = MaterialTheme.typography.bodySmall) }
+                        (field.valuesByXlen[width] ?: field.values).forEach { (value, description) -> Text("$value  →  $description", style = MaterialTheme.typography.bodySmall) }
                         if (field.sourceUrl.startsWith("https://")) TextButton(onClick = { runCatching { uriHandler.openUri(field.sourceUrl) }.onFailure { sourceError = true } }) {
                             Text("字段规范原文")
                         }
@@ -388,6 +390,7 @@ private fun RegisterDetail(state: AtlasState, reg: RegisterDefinition, onWidthCh
         }
         item {
             HorizontalDivider()
+            if (mmio) Text(reg.notes, style = MaterialTheme.typography.bodySmall)
             Text("来源与版本", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
             localPackage?.let { item ->
                 Text("${item.record.name} · 本地导入 · 来源未经官方验证", style = MaterialTheme.typography.bodySmall)

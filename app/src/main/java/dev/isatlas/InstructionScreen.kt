@@ -43,7 +43,7 @@ fun CatalogSearchScreen(state: AtlasState, model: AppViewModel, csrGrid: LazyGri
         SecondaryTabRow(selectedTabIndex = pager.currentPage) {
             listOf("CSR", "INST").forEachIndexed { index, title ->
                 Tab(selected = pager.currentPage == index, onClick = { scope.launch { pager.animateScrollToPage(index) } },
-                    modifier = Modifier.height(42.dp).testTag("catalog-tab-$title"), text = { Text(title) })
+                    modifier = Modifier.height(42.dp).testTag("catalog-tab-$title"), text = { Text(if (title == "CSR") "寄存器" else title) })
             }
         }
         HorizontalPager(state = pager, modifier = Modifier.weight(1f).testTag("catalog-pager")) { page ->

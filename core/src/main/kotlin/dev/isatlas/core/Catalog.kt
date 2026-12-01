@@ -14,12 +14,18 @@ import kotlinx.serialization.json.jsonPrimitive
 sealed interface RegisterLocator {
     @Serializable @SerialName("riscv-csr")
     data class Csr(val address: Int) : RegisterLocator
+    @Serializable @SerialName("mmio")
+    data class Mmio(val offset: Int, val width: Int, val addressSpace: String = "iommu", val byteOrder: String = "little") : RegisterLocator
 }
 
 val RegisterLocator.label: String
     get() = when (this) {
         is RegisterLocator.Csr -> "0x" + address.toString(16).padStart(3, '0').uppercase()
+        is RegisterLocator.Mmio -> "偏移 +0x" + offset.toString(16).padStart(3, '0').uppercase()
     }
+
+val RegisterLocator.numericAddress: Int get() = when (this) { is RegisterLocator.Csr -> address; is RegisterLocator.Mmio -> offset }
+fun RegisterDefinition.layoutWidth(xlen: Int) = (locator as? RegisterLocator.Mmio)?.width ?: xlen
 
 @Serializable
 data class Source(val title: String, val revision: String, val url: String)
@@ -136,13 +142,16 @@ object Catalog {
                 require(source.namespace.isNotBlank() && source.title.isNotBlank() && source.revision.isNotBlank() && source.license.isNotBlank())
                 require(isSourceReference(source.url))
             }
-            require(reg.id.startsWith("${pack.architecture}/${reg.namespace.ifBlank { pack.namespace }}/csr/"))
+            require(reg.id.startsWith("${pack.architecture}/${reg.namespace.ifBlank { pack.namespace }}/${if (reg.locator is RegisterLocator.Mmio) "mmio" else "csr"}/"))
             require(reg.coverage in setOf("fields", "address-only"))
             require(reg.coverage != "address-only" || reg.fields.isEmpty())
             require(reg.name.isNotBlank() && isSourceReference(reg.sourceUrl))
             require(reg.xlens.isNotEmpty() && reg.xlens.distinct().size == reg.xlens.size)
             require(reg.xlens.all { it == 32 || it == 64 })
-            require((reg.locator as RegisterLocator.Csr).address in 0..0xfff)
+            when (val location = reg.locator) {
+                is RegisterLocator.Csr -> require(location.address in 0..0xfff)
+                is RegisterLocator.Mmio -> require(location.width in setOf(32, 64) && location.offset >= 0 && location.offset + location.width / 8 <= 4096 && location.offset % (location.width / 8) == 0 && location.byteOrder == "little" && location.addressSpace == "iommu")
+            }
             require(reg.fields.map { it.name }.distinct().size == reg.fields.size)
             reg.fields.forEach { field ->
                 require(field.name.isNotBlank() && field.layouts.isNotEmpty())
